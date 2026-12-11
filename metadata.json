@@ -1,0 +1,6 @@
+{
+  "name": "Albion IELTS Studio",
+  "description": "Arif Hasan's personal British-accented IELTS trainer with daily check-ins, Band 7+ vocabulary upgrades, bilingual English/Bangla coaching, live news digest from BBC/CNN/UK/Bangladeshi dailies, and Speaking, Writing, Listening, Reading & Translation practice.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

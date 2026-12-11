@@ -1,0 +1,395 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Arif Hasan's personal IELTS trainer preferences and daily progress profile.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "targetBand": {
+          "type": "number"
+        },
+        "languagePref": {
+          "type": "string",
+          "enum": ["bilingual", "english", "bangla"]
+        },
+        "reminderHour": {
+          "type": "integer"
+        },
+        "notificationsEnabled": {
+          "type": "boolean"
+        },
+        "streakCount": {
+          "type": "integer"
+        },
+        "lastCheckInDate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "targetBand",
+        "languagePref",
+        "reminderHour",
+        "notificationsEnabled",
+        "streakCount",
+        "lastCheckInDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyTask": {
+      "title": "DailyTask",
+      "description": "Daily British IELTS coach task assigned to Arif Hasan.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20
+        },
+        "module": {
+          "type": "string",
+          "enum": ["speaking", "writing", "listening", "reading", "translation", "news"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2500
+        },
+        "banglaHint": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "targetBand": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "completed"]
+        },
+        "userSubmission": {
+          "type": "string",
+          "maxLength": 6000
+        },
+        "coachFeedback": {
+          "type": "string",
+          "maxLength": 6000
+        },
+        "estimatedBand": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "dateKey",
+        "module",
+        "title",
+        "prompt",
+        "targetBand",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TutorMessage": {
+      "title": "TutorMessage",
+      "description": "Persistent conversation message with Coach Alistair including Band 7+ vocabulary upgrades and Bangla explanations.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["coach", "user"]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 6000
+        },
+        "banglaNote": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "detectedBand": {
+          "type": "number"
+        },
+        "upgradedVersion": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "vocabUpgrades": {
+          "type": "array"
+        },
+        "correctionReason": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "topicTag": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "role", "text", "createdAt"]
+    },
+    "VocabItem": {
+      "title": "VocabItem",
+      "description": "Saved Band 7.5+ vocabulary or news collocation collected during coaching or news reading.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "wordOrPhrase": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "upgradedFrom": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "meaningEn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "meaningBn": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "exampleSentence": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "sourceOutlet": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "ieltsEssayUse": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "masteryLevel": {
+          "type": "string",
+          "enum": ["learning", "mastered"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "wordOrPhrase",
+        "meaningEn",
+        "exampleSentence",
+        "masteryLevel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PracticeAttempt": {
+      "title": "PracticeAttempt",
+      "description": "Completed Speaking, Writing, Listening, Reading, or Translation drill with Band feedback.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "module": {
+          "type": "string",
+          "enum": ["speaking", "writing", "listening", "reading", "translation"]
+        },
+        "promptTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "userResponse": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000
+        },
+        "bandScore": {
+          "type": "number"
+        },
+        "lexicalFeedback": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "upgradedModelAnswer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 6000
+        },
+        "banglaExplanation": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "module",
+        "promptTitle",
+        "userResponse",
+        "bandScore",
+        "lexicalFeedback",
+        "upgradedModelAnswer",
+        "createdAt"
+      ]
+    },
+    "NewsDigest": {
+      "title": "NewsDigest",
+      "description": "Curated daily news story from BBC, CNN, British channels, or Bangladeshi English dailies for IELTS essay evidence.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20
+        },
+        "outlet": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "headline": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "summaryEn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2500
+        },
+        "summaryBn": {
+          "type": "string",
+          "maxLength": 2500
+        },
+        "keySentences": {
+          "type": "array"
+        },
+        "writingEssayAngles": {
+          "type": "array"
+        },
+        "sourceUrl": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "dateKey",
+        "outlet",
+        "headline",
+        "summaryEn",
+        "keySentences",
+        "writingEssayAngles",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and IELTS preferences for Arif Hasan."
+    },
+    "/users/{userId}/dailyTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/DailyTask" },
+      "description": "Daily IELTS tasks assigned by Coach Alistair."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/TutorMessage" },
+      "description": "Bilingual British IELTS tutor messages and check-ins."
+    },
+    "/users/{userId}/vocabBank/{vocabId}": {
+      "schema": { "$ref": "#/entities/VocabItem" },
+      "description": "Saved Band 7.5+ vocabulary items and collocations."
+    },
+    "/users/{userId}/practiceAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/PracticeAttempt" },
+      "description": "Completed IELTS module practice evaluations."
+    },
+    "/users/{userId}/newsDigests/{digestId}": {
+      "schema": { "$ref": "#/entities/NewsDigest" },
+      "description": "Saved daily news sentences and Writing Task 2 essay angles."
+    }
+  }
+}

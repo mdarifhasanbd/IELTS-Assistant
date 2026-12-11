@@ -1,0 +1,269 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'displayName', 'targetBand', 'languagePref',
+        'reminderHour', 'notificationsEnabled', 'streakCount',
+        'lastCheckInDate', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'displayName', 'targetBand', 'languagePref',
+        'reminderHour', 'notificationsEnabled', 'streakCount',
+        'lastCheckInDate', 'createdAt', 'updatedAt'
+      ])
+      && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+      && (data.targetBand is int || data.targetBand is float) && data.targetBand >= 5 && data.targetBand <= 9
+      && data.languagePref is string && data.languagePref in ['bilingual', 'english', 'bangla']
+      && data.reminderHour is int && data.reminderHour >= 0 && data.reminderHour <= 23
+      && data.notificationsEnabled is bool
+      && data.streakCount is int && data.streakCount >= 0 && data.streakCount <= 3650
+      && data.lastCheckInDate is string && data.lastCheckInDate.size() >= 1 && data.lastCheckInDate.size() <= 32
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyTask(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'dateKey', 'module', 'title', 'prompt',
+        'targetBand', 'status', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'dateKey', 'module', 'title', 'prompt',
+        'banglaHint', 'targetBand', 'status', 'userSubmission',
+        'coachFeedback', 'estimatedBand', 'createdAt', 'updatedAt'
+      ])
+      && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+      && data.dateKey is string && data.dateKey.size() >= 8 && data.dateKey.size() <= 20
+      && data.module is string && data.module in ['speaking', 'writing', 'listening', 'reading', 'translation', 'news']
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+      && data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 2500
+      && (!('banglaHint' in data) || (data.banglaHint is string && data.banglaHint.size() <= 1500))
+      && (data.targetBand is int || data.targetBand is float) && data.targetBand >= 5 && data.targetBand <= 9
+      && data.status is string && data.status in ['pending', 'completed']
+      && (!('userSubmission' in data) || (data.userSubmission is string && data.userSubmission.size() <= 6000))
+      && (!('coachFeedback' in data) || (data.coachFeedback is string && data.coachFeedback.size() <= 6000))
+      && (!('estimatedBand' in data) || ((data.estimatedBand is int || data.estimatedBand is float) && data.estimatedBand >= 1 && data.estimatedBand <= 9))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTutorMessage(data, userId) {
+      return data.keys().hasAll(['ownerId', 'role', 'text', 'createdAt'])
+      && data.keys().hasOnly([
+        'ownerId', 'role', 'text', 'banglaNote', 'detectedBand',
+        'upgradedVersion', 'vocabUpgrades', 'correctionReason', 'topicTag', 'createdAt'
+      ])
+      && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+      && data.role is string && data.role in ['coach', 'user']
+      && data.text is string && data.text.size() >= 1 && data.text.size() <= 6000
+      && (!('banglaNote' in data) || (data.banglaNote is string && data.banglaNote.size() <= 3000))
+      && (!('detectedBand' in data) || ((data.detectedBand is int || data.detectedBand is float) && data.detectedBand >= 1 && data.detectedBand <= 9))
+      && (!('upgradedVersion' in data) || (data.upgradedVersion is string && data.upgradedVersion.size() <= 3000))
+      && (!('vocabUpgrades' in data) || (
+        data.vocabUpgrades is list && data.vocabUpgrades.size() <= 8 &&
+        (data.vocabUpgrades.size() == 0 || (data.vocabUpgrades[0] is string && data.vocabUpgrades[0].size() <= 200))
+      ))
+      && (!('correctionReason' in data) || (data.correctionReason is string && data.correctionReason.size() <= 2000))
+      && (!('topicTag' in data) || (data.topicTag is string && data.topicTag.size() <= 80))
+      && data.createdAt is timestamp;
+    }
+
+    function isValidVocabItem(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'wordOrPhrase', 'meaningEn', 'exampleSentence',
+        'masteryLevel', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'wordOrPhrase', 'upgradedFrom', 'meaningEn', 'meaningBn',
+        'exampleSentence', 'sourceOutlet', 'ieltsEssayUse', 'masteryLevel',
+        'createdAt', 'updatedAt'
+      ])
+      && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+      && data.wordOrPhrase is string && data.wordOrPhrase.size() >= 1 && data.wordOrPhrase.size() <= 200
+      && (!('upgradedFrom' in data) || (data.upgradedFrom is string && data.upgradedFrom.size() <= 200))
+      && data.meaningEn is string && data.meaningEn.size() >= 1 && data.meaningEn.size() <= 500
+      && (!('meaningBn' in data) || (data.meaningBn is string && data.meaningBn.size() <= 500))
+      && data.exampleSentence is string && data.exampleSentence.size() >= 1 && data.exampleSentence.size() <= 1000
+      && (!('sourceOutlet' in data) || (data.sourceOutlet is string && data.sourceOutlet.size() <= 120))
+      && (!('ieltsEssayUse' in data) || (data.ieltsEssayUse is string && data.ieltsEssayUse.size() <= 600))
+      && data.masteryLevel is string && data.masteryLevel in ['learning', 'mastered']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPracticeAttempt(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'module', 'promptTitle', 'userResponse',
+        'bandScore', 'lexicalFeedback', 'upgradedModelAnswer', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'module', 'promptTitle', 'userResponse',
+        'bandScore', 'lexicalFeedback', 'upgradedModelAnswer',
+        'banglaExplanation', 'createdAt'
+      ])
+      && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+      && data.module is string && data.module in ['speaking', 'writing', 'listening', 'reading', 'translation']
+      && data.promptTitle is string && data.promptTitle.size() >= 1 && data.promptTitle.size() <= 300
+      && data.userResponse is string && data.userResponse.size() >= 1 && data.userResponse.size() <= 8000
+      && (data.bandScore is int || data.bandScore is float) && data.bandScore >= 1 && data.bandScore <= 9
+      && data.lexicalFeedback is string && data.lexicalFeedback.size() >= 1 && data.lexicalFeedback.size() <= 4000
+      && data.upgradedModelAnswer is string && data.upgradedModelAnswer.size() >= 1 && data.upgradedModelAnswer.size() <= 6000
+      && (!('banglaExplanation' in data) || (data.banglaExplanation is string && data.banglaExplanation.size() <= 3000))
+      && data.createdAt is timestamp;
+    }
+
+    function isValidNewsDigest(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'dateKey', 'outlet', 'headline', 'summaryEn',
+        'keySentences', 'writingEssayAngles', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'dateKey', 'outlet', 'headline', 'summaryEn',
+        'summaryBn', 'keySentences', 'writingEssayAngles', 'sourceUrl', 'createdAt'
+      ])
+      && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+      && data.dateKey is string && data.dateKey.size() >= 8 && data.dateKey.size() <= 20
+      && data.outlet is string && data.outlet.size() >= 1 && data.outlet.size() <= 120
+      && data.headline is string && data.headline.size() >= 1 && data.headline.size() <= 300
+      && data.summaryEn is string && data.summaryEn.size() >= 1 && data.summaryEn.size() <= 2500
+      && (!('summaryBn' in data) || (data.summaryBn is string && data.summaryBn.size() <= 2500))
+      && data.keySentences is list && data.keySentences.size() <= 6
+      && (data.keySentences.size() == 0 || (data.keySentences[0] is string && data.keySentences[0].size() <= 500))
+      && data.writingEssayAngles is list && data.writingEssayAngles.size() <= 4
+      && (data.writingEssayAngles.size() == 0 || (data.writingEssayAngles[0] is string && data.writingEssayAngles[0].size() <= 500))
+      && (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 600))
+      && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'targetBand', 'languagePref', 'reminderHour',
+          'notificationsEnabled', 'streakCount', 'lastCheckInDate', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /dailyTasks/{taskId} {
+        allow get: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(taskId)
+          && isOwner(userId)
+          && isValidDailyTask(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+        allow update: if isValidId(userId) && isValidId(taskId)
+          && isOwner(userId)
+          && isValidDailyTask(incoming(), userId)
+          && existing().status != 'completed'
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'userSubmission', 'coachFeedback', 'estimatedBand', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+      }
+
+      match /messages/{messageId} {
+        allow get: if isValidId(userId) && isValidId(messageId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(messageId)
+          && isOwner(userId)
+          && isValidTutorMessage(incoming(), userId)
+          && incoming().createdAt == request.time
+          && parentUserExists(userId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(messageId) && isOwner(userId);
+      }
+
+      match /vocabBank/{vocabId} {
+        allow get: if isValidId(userId) && isValidId(vocabId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(vocabId)
+          && isOwner(userId)
+          && isValidVocabItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+        allow update: if isValidId(userId) && isValidId(vocabId)
+          && isOwner(userId)
+          && isValidVocabItem(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'masteryLevel', 'ieltsEssayUse', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(vocabId) && isOwner(userId);
+      }
+
+      match /practiceAttempts/{attemptId} {
+        allow get: if isValidId(userId) && isValidId(attemptId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(attemptId)
+          && isOwner(userId)
+          && isValidPracticeAttempt(incoming(), userId)
+          && incoming().createdAt == request.time
+          && parentUserExists(userId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(attemptId) && isOwner(userId);
+      }
+
+      match /newsDigests/{digestId} {
+        allow get: if isValidId(userId) && isValidId(digestId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(digestId)
+          && isOwner(userId)
+          && isValidNewsDigest(incoming(), userId)
+          && incoming().createdAt == request.time
+          && parentUserExists(userId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(digestId) && isOwner(userId);
+      }
+    }
+  }
+}
