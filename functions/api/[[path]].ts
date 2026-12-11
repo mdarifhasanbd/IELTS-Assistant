@@ -24,27 +24,50 @@ function jsonResponse(data: unknown, status = 200): Response {
   });
 }
 
-function isTransientOrRateError(err: unknown): boolean {
+function isRetryableOrModelError(err: unknown): boolean {
   const raw = err instanceof Error ? err.message : String(err);
+  const lower = raw.toLowerCase();
   return (
     raw.includes('RESOURCE_EXHAUSTED') ||
     raw.includes('429') ||
     raw.includes('503') ||
+    raw.includes('524') ||
+    raw.includes('404') ||
+    raw.includes('NOT_FOUND') ||
     raw.includes('UNAVAILABLE') ||
-    raw.toLowerCase().includes('high demand')
+    lower.includes('high demand') ||
+    lower.includes('not found') ||
+    lower.includes('timed out')
   );
 }
 
-async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+function withTimeout<T>(promise: Promise<T>, ms = 25000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const id = setTimeout(() => reject(new Error('Upstream AI request timed out.')), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(id);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(id);
+        reject(err);
+      }
+    );
+  });
+}
+
+async function withRetry<T>(fn: () => Promise<T>, maxRetries = 1): Promise<T> {
   let attempt = 0;
   while (true) {
     try {
-      return await fn();
+      return await withTimeout(fn(), 25000);
     } catch (err) {
-      if (attempt < maxRetries && isTransientOrRateError(err)) {
-        const delayMs = attempt === 0 ? 1200 : 2500;
+      const raw = err instanceof Error ? err.message : String(err);
+      const isNotFound = raw.includes('404') || raw.includes('NOT_FOUND');
+      if (!isNotFound && attempt < maxRetries && isRetryableOrModelError(err)) {
         attempt += 1;
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        await new Promise((resolve) => setTimeout(resolve, 900));
         continue;
       }
       throw err;
@@ -65,30 +88,33 @@ async function generateTextResilient(
     ? { ...baseConfig, thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
     : baseConfig;
 
-  try {
-    return await withRetry(
-      () =>
+  const candidates: { model: string; config: Record<string, unknown> }[] = [
+    { model: 'gemini-4-hydrogen', config: primaryConfig },
+    { model: 'gemini-3.8-flash', config: baseConfig },
+    { model: 'gemini-3.1-flash-lite', config: baseConfig },
+    { model: 'gemini-2.5-flash', config: baseConfig },
+  ];
+
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    try {
+      return await withTimeout(
         ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: candidate.model,
           contents: params.contents,
-          config: primaryConfig,
+          config: candidate.config,
         }),
-      1
-    );
-  } catch (err) {
-    if (isTransientOrRateError(err)) {
-      return await withRetry(
-        () =>
-          ai.models.generateContent({
-            model: 'gemini-3.5-flash-lite',
-            contents: params.contents,
-            config: baseConfig,
-          }),
-        1
+        15000
       );
+    } catch (err) {
+      lastError = err;
+      if (isRetryableOrModelError(err)) {
+        continue;
+      }
+      throw err;
     }
-    throw err;
   }
+  throw lastError;
 }
 
 function formatApiError(err: unknown): { status: number; message: string } {
@@ -102,14 +128,29 @@ function formatApiError(err: unknown): { status: number; message: string } {
       message: 'The AI server is temporarily busy due to high demand. Please tap again in a few seconds.',
     };
   }
+  if (raw.includes('524') || raw.toLowerCase().includes('timed out')) {
+    return {
+      status: 504,
+      message: 'The AI response took too long on this attempt. Please tap again.',
+    };
+  }
   if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
     return {
       status: 429,
       message: 'Rate limit reached momentarily (too many requests per minute on free tier). Wait ~15 seconds and try again.',
     };
   }
+  if (raw.includes('NOT_FOUND') || raw.includes('404')) {
+    return {
+      status: 404,
+      message: 'Model unavailable for this API key. Please verify GEMINI_API_KEY in Cloudflare Pages.',
+    };
+  }
   if (raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID')) {
-    return { status: 403, message: 'API key rejected. Please verify GEMINI_API_KEY in Cloudflare Pages environment variables.' };
+    return {
+      status: 403,
+      message: 'API key rejected. Please verify GEMINI_API_KEY in Cloudflare Pages environment variables.',
+    };
   }
   return { status: 500, message: raw || 'Unexpected server error.' };
 }
@@ -141,6 +182,7 @@ export async function onRequest(context: CloudflarePagesContext): Promise<Respon
 
   const ai = new GoogleGenAI({
     apiKey,
+    apiVersion: 'v1beta',
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
   const ttsAi = new GoogleGenAI({
@@ -268,20 +310,34 @@ export async function onRequest(context: CloudflarePagesContext): Promise<Respon
       if (!audioBase64) {
         return jsonResponse({ error: 'Audio payload is required.' }, 400);
       }
-      const response = await withRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-3.5-transcribe',
-          contents: {
-            parts: [
-              { inlineData: { mimeType, data: audioBase64 } },
-              {
-                text: 'Transcribe what Arif Hasan says accurately. He may speak English with a South Asian accent or mix occasional Bangla words. Preserve his exact words cleanly.',
-              },
-            ],
+      const audioContents = {
+        parts: [
+          { inlineData: { mimeType, data: audioBase64 } },
+          {
+            text: 'Transcribe what Arif Hasan says accurately. He may speak English with a South Asian accent or mix occasional Bangla words. Output only the clean transcript text.',
           },
-        })
-      );
-      return jsonResponse({ transcript: (response.text ?? '').trim() });
+        ],
+      };
+
+      const transcribeModels = ['gemini-3.5-transcribe', 'gemini-3.8-flash', 'gemini-2.5-flash'];
+      let lastErr: unknown;
+      for (const model of transcribeModels) {
+        try {
+          const response = await withTimeout(
+            ai.models.generateContent({
+              model,
+              contents: audioContents,
+            }),
+            24000
+          );
+          return jsonResponse({ transcript: (response.text ?? '').trim() });
+        } catch (err) {
+          lastErr = err;
+          if (isRetryableOrModelError(err)) continue;
+          throw err;
+        }
+      }
+      throw lastErr;
     }
 
     if (route === '/news/collect') {

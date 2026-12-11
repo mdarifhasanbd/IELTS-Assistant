@@ -367,6 +367,11 @@ export const TodayBriefing: React.FC<TodayBriefingProps> = ({
                             <span>Submit for Band Check</span>
                           </button>
                         </div>
+                        {errorMsg && (
+                          <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                            {errorMsg}
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>

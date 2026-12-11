@@ -488,6 +488,11 @@ export const SkillsStudio: React.FC<SkillsStudioProps> = ({
                     <span>Evaluate &amp; Upgrade to Band {targetBand.toFixed(1)}+</span>
                   </button>
                 </div>
+                {errorMsg && (
+                  <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                    {errorMsg}
+                  </p>
+                )}
               </div>
             )}
 
