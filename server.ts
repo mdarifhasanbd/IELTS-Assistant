@@ -160,7 +160,7 @@ app.use(express.json({ limit: '15mb' }));
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'albion-ielts-studio' });
+  res.json({ ok: true, service: 'albion-ielts-studio', runtime: 'express', liveWs: true });
 });
 
 // 1. Bilingual British IELTS Tutor Chat

@@ -131,7 +131,7 @@ export async function onRequest(context: CloudflarePagesContext): Promise<Respon
   }
 
   if (route === '/health') {
-    return jsonResponse({ ok: true, runtime: 'cloudflare-pages' });
+    return jsonResponse({ ok: true, runtime: 'cloudflare-pages', liveWs: false });
   }
 
   const apiKey = env.GEMINI_API_KEY;

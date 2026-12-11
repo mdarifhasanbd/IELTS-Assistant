@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Loader2, Mic, MicOff, PhoneOff, Volume2, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2, Mic, MicOff, PhoneOff, Send, Volume2, X } from 'lucide-react';
 import type { LanguagePref } from '../../shared/types.ts';
 import { blobToBase64, playBritishSpeech, stopBritishSpeech } from '../lib/audio.ts';
 
@@ -62,6 +62,19 @@ function base64ToFloat32(base64: string): Float32Array {
   return float32;
 }
 
+function pickRecorderMimeType(): string {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+  for (const type of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(type)) return type;
+    } catch {
+      // Ignore probe error
+    }
+  }
+  return '';
+}
+
 export const LiveCallModal: React.FC<LiveCallModalProps> = ({
   open,
   targetBand,
@@ -71,22 +84,32 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
 }) => {
   const [status, setStatus] = useState<'connecting' | 'live' | 'fallback' | 'error'>('connecting');
   const [muted, setMuted] = useState(false);
+  const [autoListen, setAutoListen] = useState(true);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [lines, setLines] = useState<CallTranscriptLine[]>([]);
   const [errorText, setErrorText] = useState('');
+  const [hintText, setHintText] = useState('');
   const [fallbackRecording, setFallbackRecording] = useState(false);
   const [fallbackBusy, setFallbackBusy] = useState(false);
+  const [alistairSpeaking, setAlistairSpeaking] = useState(false);
+  const [typedTurn, setTypedTurn] = useState('');
 
   const mutedRef = useRef(false);
+  const autoListenRef = useRef(true);
+  const openRef = useRef(false);
   const wsRef = useRef<WebSocket | null>(null);
   const inputCtxRef = useRef<AudioContext | null>(null);
   const outputCtxRef = useRef<AudioContext | null>(null);
+  const vadCtxRef = useRef<AudioContext | null>(null);
+  const vadIntervalRef = useRef<number | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const nextStartTimeRef = useRef(0);
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const fallbackRecorderRef = useRef<MediaRecorder | null>(null);
   const fallbackChunksRef = useRef<BlobPart[]>([]);
+  const heardSpeechRef = useRef(false);
+  const discardRecordingRef = useRef(false);
   const linesRef = useRef<CallTranscriptLine[]>([]);
 
   useEffect(() => {
@@ -98,6 +121,274 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
   }, [muted]);
 
   useEffect(() => {
+    autoListenRef.current = autoListen;
+  }, [autoListen]);
+
+  const stopVadMonitor = useCallback(() => {
+    if (vadIntervalRef.current !== null) {
+      window.clearInterval(vadIntervalRef.current);
+      vadIntervalRef.current = null;
+    }
+    const ctx = vadCtxRef.current;
+    vadCtxRef.current = null;
+    if (ctx && ctx.state !== 'closed') {
+      ctx.close().catch(() => {});
+    }
+  }, []);
+
+  const stopActiveTurnRecorder = useCallback(
+    (discard = false) => {
+      discardRecordingRef.current = discard;
+      stopVadMonitor();
+      const rec = fallbackRecorderRef.current;
+      if (rec && rec.state !== 'inactive') {
+        try {
+          rec.stop();
+        } catch {
+          // Ignore already stopped
+        }
+      }
+      setFallbackRecording(false);
+    },
+    [stopVadMonitor]
+  );
+
+  const sendUserTextTurn = useCallback(
+    async (userText: string, restartListeningAfter: boolean) => {
+      const clean = userText.trim();
+      if (!clean || !openRef.current) return;
+
+      setLines((prev) => [...prev, { id: `u_${Date.now()}`, speaker: 'Arif', text: clean }]);
+      setFallbackBusy(true);
+      setErrorText('');
+      setHintText('');
+
+      try {
+        const chatRes = await fetch('/api/tutor/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: clean,
+            history: linesRef.current.map((l) => ({
+              role: l.speaker === 'Arif' ? 'user' : 'coach',
+              text: l.text,
+            })),
+            languagePref,
+            targetBand,
+            newsContext: activeTopic,
+          }),
+        });
+        const chatData = (await chatRes.json()) as {
+          replyEn?: string;
+          spokenScript?: string;
+          upgradedVersion?: string;
+          needsUpgrade?: boolean;
+          error?: string;
+        };
+        if (!chatRes.ok) {
+          throw new Error(chatData.error || 'Coach Alistair could not reply right now.');
+        }
+
+        if (!openRef.current) return;
+        const reply = chatData.replyEn || '';
+        const spoken = chatData.spokenScript || reply;
+        const displayReply =
+          chatData.needsUpgrade && chatData.upgradedVersion
+            ? `${reply}\n\nBand 9 Upgrade: "${chatData.upgradedVersion}"`
+            : reply;
+
+        setLines((prev) => [
+          ...prev,
+          { id: `c_${Date.now()}`, speaker: 'Coach Alistair', text: displayReply },
+        ]);
+
+        if (spoken) {
+          setAlistairSpeaking(true);
+          await playBritishSpeech(spoken);
+          setAlistairSpeaking(false);
+        }
+      } catch (err) {
+        setAlistairSpeaking(false);
+        setErrorText(err instanceof Error ? err.message : 'Voice reply failed.');
+      } finally {
+        setFallbackBusy(false);
+      }
+
+      if (
+        restartListeningAfter &&
+        openRef.current &&
+        autoListenRef.current &&
+        !mutedRef.current
+      ) {
+        window.setTimeout(() => {
+          if (openRef.current && autoListenRef.current && !mutedRef.current) {
+            void startFallbackListeningRef.current(true);
+          }
+        }, 250);
+      }
+    },
+    [activeTopic, languagePref, targetBand]
+  );
+
+  const startFallbackListening = useCallback(
+    async (withAutoVad: boolean) => {
+      if (!openRef.current || mutedRef.current || fallbackBusy) return;
+      if (fallbackRecorderRef.current && fallbackRecorderRef.current.state !== 'inactive') return;
+
+      let stream = streamRef.current;
+      if (!stream || stream.getAudioTracks().every((t) => t.readyState !== 'live')) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+          streamRef.current = stream;
+        } catch {
+          setErrorText('Microphone permission is required to speak.');
+          return;
+        }
+      }
+
+      if (!openRef.current) return;
+
+      const preferredType = pickRecorderMimeType();
+      let rec: MediaRecorder;
+      try {
+        rec = preferredType
+          ? new MediaRecorder(stream, { mimeType: preferredType })
+          : new MediaRecorder(stream);
+      } catch {
+        rec = new MediaRecorder(stream);
+      }
+
+      const actualMime = (rec.mimeType || preferredType || 'audio/webm').split(';')[0];
+      fallbackChunksRef.current = [];
+      heardSpeechRef.current = !withAutoVad; // Manual press always submits unless discarded
+      discardRecordingRef.current = false;
+
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) fallbackChunksRef.current.push(ev.data);
+      };
+
+      rec.onstop = async () => {
+        stopVadMonitor();
+        setFallbackRecording(false);
+        if (discardRecordingRef.current || !openRef.current) return;
+
+        const blob = new Blob(fallbackChunksRef.current, { type: actualMime });
+        if (blob.size < 450 || (withAutoVad && !heardSpeechRef.current)) {
+          setHintText('No clear speech heard—tap "Speak" whenever you are ready.');
+          return;
+        }
+
+        setFallbackBusy(true);
+        setErrorText('');
+        setHintText('');
+        try {
+          const audioBase64 = await blobToBase64(blob);
+          const trRes = await fetch('/api/tutor/transcribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ audioBase64, mimeType: actualMime }),
+          });
+          const trData = (await trRes.json()) as { transcript?: string; error?: string };
+          if (!trRes.ok) {
+            throw new Error(trData.error || 'Could not transcribe voice recording.');
+          }
+          const userText = (trData.transcript || '').trim();
+          if (!userText) {
+            setHintText('Could not catch your words clearly—please speak a bit closer to the mic and tap Speak.');
+            setFallbackBusy(false);
+            return;
+          }
+          await sendUserTextTurn(userText, true);
+        } catch (err) {
+          setErrorText(err instanceof Error ? err.message : 'Voice turn failed.');
+          setFallbackBusy(false);
+        }
+      };
+
+      fallbackRecorderRef.current = rec;
+      rec.start(250);
+      setFallbackRecording(true);
+      setHintText(
+        withAutoVad
+          ? 'Listening... speak naturally; pauses send automatically.'
+          : 'Recording... tap "Send Now" when finished.'
+      );
+
+      if (withAutoVad) {
+        try {
+          const vadCtx = new AudioContext();
+          vadCtxRef.current = vadCtx;
+          const source = vadCtx.createMediaStreamSource(stream);
+          const analyser = vadCtx.createAnalyser();
+          analyser.fftSize = 512;
+          source.connect(analyser);
+          const data = new Uint8Array(analyser.fftSize);
+
+          const startedAt = Date.now();
+          let speechFrames = 0;
+          let lastSpeechAt = 0;
+
+          vadIntervalRef.current = window.setInterval(() => {
+            if (!openRef.current || rec.state !== 'recording') {
+              stopVadMonitor();
+              return;
+            }
+            analyser.getByteTimeDomainData(data);
+            let sum = 0;
+            for (let i = 0; i < data.length; i++) {
+              const v = (data[i] - 128) / 128;
+              sum += v * v;
+            }
+            const rms = Math.sqrt(sum / data.length);
+            const now = Date.now();
+
+            if (rms > 0.022) {
+              speechFrames += 1;
+              lastSpeechAt = now;
+              if (speechFrames >= 2) {
+                heardSpeechRef.current = true;
+              }
+            }
+
+            if (heardSpeechRef.current && lastSpeechAt > 0 && now - lastSpeechAt > 1700) {
+              stopVadMonitor();
+              if (rec.state === 'recording') {
+                rec.stop();
+              }
+              return;
+            }
+
+            if (!heardSpeechRef.current && now - startedAt > 14000) {
+              // Avoid sending empty room audio to API
+              discardRecordingRef.current = true;
+              stopVadMonitor();
+              if (rec.state === 'recording') {
+                rec.stop();
+              }
+              setHintText('Mic paused (no speech detected). Tap "Speak" when ready.');
+            }
+          }, 120);
+        } catch {
+          // If AudioContext analyser fails, user still has manual "Send Now" button
+        }
+      }
+    },
+    [fallbackBusy, sendUserTextTurn, stopVadMonitor]
+  );
+
+  const startFallbackListeningRef = useRef(startFallbackListening);
+  useEffect(() => {
+    startFallbackListeningRef.current = startFallbackListening;
+  }, [startFallbackListening]);
+
+  useEffect(() => {
+    openRef.current = open;
     if (!open) return;
 
     setStatus('connecting');
@@ -106,6 +397,10 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
     setElapsedSec(0);
     setLines([]);
     setErrorText('');
+    setHintText('');
+    setFallbackRecording(false);
+    setFallbackBusy(false);
+    setAlistairSpeaking(false);
 
     const timer = window.setInterval(() => {
       setElapsedSec((s) => s + 1);
@@ -141,14 +436,14 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
         }
       });
       activeSourcesRef.current.clear();
-      if (outputCtxRef.current) {
+      if (outputCtxRef.current && outputCtxRef.current.state !== 'closed') {
         nextStartTimeRef.current = outputCtxRef.current.currentTime;
       }
     }
 
     function schedulePcmAudio(base64Pcm: string) {
       const outCtx = outputCtxRef.current;
-      if (!outCtx) return;
+      if (!outCtx || outCtx.state === 'closed') return;
       if (outCtx.state === 'suspended') {
         outCtx.resume().catch(() => {});
       }
@@ -170,17 +465,67 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
       };
     }
 
-    async function startLiveCall() {
+    async function enterTurnBasedMode() {
+      if (cancelled) return;
+      setStatus('fallback');
+      const greeting = activeTopic
+        ? `Good day, Arif! Coach Alistair here. Let's discuss ${activeTopic} for Band ${targetBand.toFixed(1)}—what is your main viewpoint?`
+        : `Good day, Arif! Coach Alistair on the line. Tell me how your Band ${targetBand.toFixed(1)} preparation is going today, or share an opinion on any recent news.`;
+
+      setLines([{ id: `greet_${Date.now()}`, speaker: 'Coach Alistair', text: greeting }]);
+      setAlistairSpeaking(true);
+      await playBritishSpeech(greeting);
+      if (cancelled) return;
+      setAlistairSpeaking(false);
+
+      if (autoListenRef.current && !mutedRef.current) {
+        void startFallbackListeningRef.current(true);
+      }
+    }
+
+    async function startCall() {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error('Microphone capture is not supported in this browser.');
+        }
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
         streamRef.current = stream;
 
-        const inputCtx = new AudioContext({ sampleRate: 16000 });
-        const outputCtx = new AudioContext({ sampleRate: 24000 });
+        // Probe server capability so Cloudflare Pages skips WebSocket delay immediately
+        let supportsLiveWs = false;
+        try {
+          const controller = new AbortController();
+          const abortTimer = window.setTimeout(() => controller.abort(), 2000);
+          const healthRes = await fetch('/api/health', { signal: controller.signal });
+          window.clearTimeout(abortTimer);
+          if (healthRes.ok) {
+            const healthData = (await healthRes.json()) as { liveWs?: boolean };
+            supportsLiveWs = Boolean(healthData.liveWs);
+          }
+        } catch {
+          supportsLiveWs = false;
+        }
+
+        if (cancelled) return;
+
+        if (!supportsLiveWs) {
+          await enterTurnBasedMode();
+          return;
+        }
+
+        const inputCtx = new AudioContext();
+        const outputCtx = new AudioContext();
         inputCtxRef.current = inputCtx;
         outputCtxRef.current = outputCtx;
         nextStartTimeRef.current = outputCtx.currentTime;
@@ -197,9 +542,9 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
         const wsTimeout = window.setTimeout(() => {
           if (ws.readyState !== WebSocket.OPEN && !cancelled) {
             ws.close();
-            setStatus('fallback');
+            void enterTurnBasedMode();
           }
-        }, 5000);
+        }, 4000);
 
         ws.onopen = () => {
           window.clearTimeout(wsTimeout);
@@ -210,7 +555,6 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
           const processor = inputCtx.createScriptProcessor(4096, 1, 1);
           processorRef.current = processor;
 
-          // Keep mic processor silent locally while streaming 16kHz PCM to Gemini Live
           const silentGain = inputCtx.createGain();
           silentGain.gain.value = 0;
 
@@ -237,7 +581,8 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
             };
             if (msg.error) {
               setErrorText(msg.error);
-              setStatus('fallback');
+              ws.close();
+              void enterTurnBasedMode();
               return;
             }
             if (msg.interrupted) {
@@ -260,7 +605,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
         ws.onerror = () => {
           window.clearTimeout(wsTimeout);
           if (!cancelled) {
-            setStatus('fallback');
+            void enterTurnBasedMode();
           }
         };
 
@@ -277,11 +622,13 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
       }
     }
 
-    startLiveCall();
+    void startCall();
 
     return () => {
       cancelled = true;
+      openRef.current = false;
       window.clearInterval(timer);
+      stopActiveTurnRecorder(true);
       clearPlaybackQueue();
       stopBritishSpeech();
       try {
@@ -309,74 +656,27 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
         outCtx.close().catch(() => {});
       }
     };
-  }, [open, targetBand, languagePref, activeTopic]);
+  }, [open, targetBand, languagePref, activeTopic, stopActiveTurnRecorder]);
 
-  async function toggleFallbackTurn() {
-    if (fallbackRecording && fallbackRecorderRef.current) {
-      fallbackRecorderRef.current.stop();
-      setFallbackRecording(false);
+  async function handleManualSpeakButton() {
+    if (fallbackRecording) {
+      heardSpeechRef.current = true;
+      stopActiveTurnRecorder(false);
       return;
     }
-    if (!streamRef.current) return;
-    const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
-    const rec = new MediaRecorder(streamRef.current, { mimeType });
-    fallbackChunksRef.current = [];
-    rec.ondataavailable = (ev) => {
-      if (ev.data.size > 0) fallbackChunksRef.current.push(ev.data);
-    };
-    rec.onstop = async () => {
-      const blob = new Blob(fallbackChunksRef.current, { type: mimeType });
-      if (blob.size < 400) return;
-      setFallbackBusy(true);
-      try {
-        const audioBase64 = await blobToBase64(blob);
-        const trRes = await fetch('/api/tutor/transcribe', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ audioBase64, mimeType }),
-        });
-        const trData = (await trRes.json()) as { transcript?: string };
-        const userText = (trData.transcript || '').trim();
-        if (!userText) return;
+    stopBritishSpeech();
+    setAlistairSpeaking(false);
+    await startFallbackListening(false);
+  }
 
-        setLines((prev) => [...prev, { id: `u_${Date.now()}`, speaker: 'Arif', text: userText }]);
-
-        const chatRes = await fetch('/api/tutor/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: userText,
-            history: linesRef.current.map((l) => ({
-              role: l.speaker === 'Arif' ? 'user' : 'coach',
-              text: l.text,
-            })),
-            languagePref,
-            targetBand,
-            newsContext: activeTopic,
-          }),
-        });
-        const chatData = (await chatRes.json()) as {
-          replyEn?: string;
-          upgradedVersion?: string;
-          spokenScript?: string;
-        };
-        const reply = chatData.replyEn || '';
-        setLines((prev) => [
-          ...prev,
-          { id: `c_${Date.now()}`, speaker: 'Coach Alistair', text: reply },
-        ]);
-        if (chatData.spokenScript || reply) {
-          await playBritishSpeech(chatData.spokenScript || reply);
-        }
-      } catch (err) {
-        setErrorText(err instanceof Error ? err.message : 'Voice turn failed.');
-      } finally {
-        setFallbackBusy(false);
-      }
-    };
-    fallbackRecorderRef.current = rec;
-    rec.start();
-    setFallbackRecording(true);
+  async function handleTypedTurnSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!typedTurn.trim() || fallbackBusy) return;
+    const text = typedTurn;
+    setTypedTurn('');
+    stopActiveTurnRecorder(true);
+    stopBritishSpeech();
+    await sendUserTextTurn(text, status === 'fallback');
   }
 
   if (!open) return null;
@@ -406,7 +706,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
                   : status === 'live'
                   ? `Live British Call · ${mins}:${secs}`
                   : status === 'fallback'
-                  ? `Turn-Based Voice Call · ${mins}:${secs}`
+                  ? `British Voice Call · ${mins}:${secs}`
                   : 'Microphone Unavailable'}
               </p>
             </div>
@@ -436,15 +736,15 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
             </div>
           )}
 
+          {hintText && !errorText && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-900">
+              {hintText}
+            </div>
+          )}
+
           {lines.length === 0 && status === 'live' && (
             <p className="text-xs text-slate-500 text-center py-8">
               Connected. Speak naturally in English (or Bangla if stuck)—Coach Alistair is listening.
-            </p>
-          )}
-
-          {status === 'fallback' && lines.length === 0 && (
-            <p className="text-xs text-slate-600 text-center py-6">
-              Real-time streaming switched to Turn-Based Voice Call mode. Press “Tap to Speak” below to talk with Coach Alistair.
             </p>
           )}
 
@@ -455,7 +755,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
             >
               <span className="text-[11px] font-medium text-slate-500 mb-1">{line.speaker}</span>
               <div
-                className={`max-w-[85%] rounded-xl px-4 py-2.5 text-sm leading-relaxed ${
+                className={`max-w-[85%] rounded-xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-line ${
                   line.speaker === 'Arif'
                     ? 'bg-slate-900 text-white'
                     : 'bg-white border border-slate-200 text-slate-900'
@@ -467,32 +767,80 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
           ))}
         </div>
 
+        {/* Optional quick text input during Voice Call */}
+        {status === 'fallback' && (
+          <form
+            onSubmit={handleTypedTurnSubmit}
+            className="px-6 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={typedTurn}
+              onChange={(e) => setTypedTurn(e.target.value)}
+              placeholder="Type a quick line if you prefer not to use mic..."
+              disabled={fallbackBusy}
+              className="flex-1 px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900"
+            />
+            <button
+              type="submit"
+              disabled={fallbackBusy || !typedTurn.trim()}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+            >
+              <Send className="w-3 h-3" />
+              <span>Send</span>
+            </button>
+          </form>
+        )}
+
         {/* Bottom Call Controls */}
         <div className="px-6 py-4 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
           {status === 'fallback' ? (
-            <button
-              type="button"
-              onClick={toggleFallbackTurn}
-              disabled={fallbackBusy}
-              className={`inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
-                fallbackRecording
-                  ? 'bg-red-700 text-white hover:bg-red-800'
-                  : 'bg-slate-900 text-white hover:bg-slate-800'
-              } disabled:opacity-50`}
-            >
-              {fallbackBusy ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Mic className="w-4 h-4" />
-              )}
-              <span>
-                {fallbackBusy
-                  ? 'Alistair is replying...'
-                  : fallbackRecording
-                  ? 'Stop & Send Turn'
-                  : 'Tap to Speak'}
-              </span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleManualSpeakButton}
+                disabled={fallbackBusy || alistairSpeaking}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                  fallbackRecording
+                    ? 'bg-red-700 text-white hover:bg-red-800'
+                    : 'bg-slate-900 text-white hover:bg-slate-800'
+                } disabled:opacity-50`}
+              >
+                {fallbackBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Mic className="w-4 h-4" />
+                )}
+                <span>
+                  {fallbackBusy
+                    ? 'Alistair is replying...'
+                    : alistairSpeaking
+                    ? 'Alistair speaking...'
+                    : fallbackRecording
+                    ? 'Listening · Send Now'
+                    : 'Tap to Speak'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !autoListen;
+                  setAutoListen(next);
+                  autoListenRef.current = next;
+                  if (!next && fallbackRecording) {
+                    stopActiveTurnRecorder(true);
+                  }
+                }}
+                className={`px-3 py-2.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                  autoListen
+                    ? 'bg-slate-100 border-slate-300 text-slate-900'
+                    : 'bg-white border-slate-200 text-slate-500'
+                }`}
+              >
+                Auto-Listen: {autoListen ? 'On' : 'Off'}
+              </button>
+            </div>
           ) : (
             <button
               type="button"
@@ -511,7 +859,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
 
           <div className="flex items-center gap-2 text-xs text-slate-500">
             <Volume2 className="w-3.5 h-3.5" />
-            <span>Band {targetBand.toFixed(1)} Coaching</span>
+            <span>Band {targetBand.toFixed(1)}</span>
           </div>
 
           <button
